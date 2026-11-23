@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Environment Variables & Secrets (NEVER COMMIT KEYS)
+.env
+*/.env
+*.env
+*.env.local
+
+# Instagram Browser Sessions & Auth Data (CRITICAL: NEVER COMMIT SESSIONS/COOKIES)
+insta_session/
+*/insta_session/
+insta_session_*/
+*/insta_session_*/
+ig-mobile-session.json
+*/ig-mobile-session.json
+
+# Local Downloaded Media
+downloads/
+*/downloads/
+*.mp4
+*.webm
+
+# Local Runtime & Activity Logs
+comments-log.json
+*/comments-log.json
+dms-log.json
+*/dms-log.json
+*.log
+npm-debug.log*
+yarn-debug.log*
+
+# Build Outputs
+dist/
+*/dist/
+build/
+*/build/
+*.zip
+
+# Operating System Files
+.DS_Store
+Thumbs.db

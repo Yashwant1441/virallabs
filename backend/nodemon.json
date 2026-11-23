@@ -1,0 +1,14 @@
+{
+  "watch": [
+    "server.js",
+    "automation-manager.js"
+  ],
+  "ignore": [
+    "insta_session/**",
+    "automation-logs.json",
+    "automation-rules.json",
+    "downloads/**",
+    "node_modules/**"
+  ],
+  "ext": "js,mjs,cjs"
+}

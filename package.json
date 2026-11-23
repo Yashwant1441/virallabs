@@ -1,0 +1,22 @@
+{
+  "name": "instagram-reel-downloader",
+  "version": "1.0.0",
+  "description": "Full-stack Instagram Reel Downloader with React and Node.js",
+  "private": true,
+  "scripts": {
+    "start": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "monitor": "concurrently -n \"COMMENTS,DMS\" -c \"magenta,cyan\" \"npm run monitor:comments\" \"npm run monitor:dm\"",
+    "monitor:both": "concurrently -n \"COMMENTS,DMS\" -c \"magenta,cyan\" \"npm run monitor:comments\" \"npm run monitor:dm\"",
+    "monitor:dm": "npm --prefix backend run monitor:dm",
+    "monitor:comments": "npm --prefix backend run monitor:comments",
+    "login:mobile": "node backend/mobile-login.js",
+    "webhook": "npm --prefix backend run webhook"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
