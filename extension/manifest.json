@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "ViralLabs - Instagram AI & Growth Automation",
+  "version": "1.0.0",
+  "description": "Automated Reel comment replies, instant DM lead delivery, and AI Reel Intelligence via Twelve Labs.",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://*.instagram.com/*",
+    "http://localhost:5000/*"
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "ViralLabs Settings"
+  },
+  "background": {
+    "service_worker": "scripts/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*"
+      ],
+      "js": ["scripts/content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

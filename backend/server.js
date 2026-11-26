@@ -449,6 +449,24 @@ app.get('/api/dms', (req, res) => {
   }
 });
 
+// ==========================================================================
+// API ROUTE: Receive Reel URL from ViralLabs Chrome Extension & Trigger AI
+// ==========================================================================
+app.post('/api/extension/reel-detected', async (req, res) => {
+  const { reelUrl, shortcode, source } = req.body;
+  console.log(`\n⚡ [CHROME EXTENSION REEL RECEIVED]: ${reelUrl} (Shortcode: ${shortcode})`);
+
+  res.json({
+    success: true,
+    message: 'Reel queued for download and Twelve Labs AI analysis.',
+    shortcode,
+  });
+
+  if (shortcode) {
+    saveWebhookReel(shortcode, 'chrome_extension_user');
+  }
+});
+
 // Serve downloaded video files statically to web player
 app.use('/downloads', express.static(DOWNLOADS_DIR));
 

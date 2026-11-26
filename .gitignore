@@ -38,6 +38,12 @@ build/
 */build/
 *.zip
 
+# Executables & Binaries
+*.exe
+ngrok.exe
+.ngrok.exe*
+*.old
+
 # Operating System Files
 .DS_Store
 Thumbs.db
