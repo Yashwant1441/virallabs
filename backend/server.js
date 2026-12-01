@@ -26,7 +26,7 @@ const PORT = process.env.PORT || 5000;
 
 // Enable CORS so our React frontend (port 5173) can communicate with Node (port 5000)
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 
 // Standard desktop browser headers
 const DESKTOP_HEADERS = {
@@ -432,6 +432,33 @@ app.get('/api/comments', (req, res) => {
   }
 });
 
+app.post('/api/comments/sync', (req, res) => {
+  if (process.env.SYNC_SECRET && req.headers['x-sync-secret'] !== process.env.SYNC_SECRET) {
+    return res.status(401).json({ success: false, error: 'Unauthorized' });
+  }
+  const logFile = path.join(__dirname, 'comments-log.json');
+  try {
+    const incoming = Array.isArray(req.body) ? req.body : [req.body];
+    let logs = [];
+    if (fs.existsSync(logFile)) {
+      try { logs = JSON.parse(fs.readFileSync(logFile, 'utf-8') || '[]'); } catch { logs = []; }
+    }
+    for (const item of incoming) {
+      if (!item || typeof item !== 'object') continue;
+      const idx = logs.findIndex(l => {
+        if (l.commentId && item.commentId) return String(l.commentId) === String(item.commentId);
+        return l.username === item.username && l.text === item.text && l.time === item.time;
+      });
+      if (idx >= 0) logs[idx] = { ...logs[idx], ...item };
+      else logs.push(item);
+    }
+    fs.writeFileSync(logFile, JSON.stringify(logs.slice(-500), null, 2), 'utf-8');
+    return res.json({ success: true, count: logs.length });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // ==========================================================================
 // API ROUTE: Fetch Real-Time Logged Direct Messages & Reels for Frontend UI
 // ==========================================================================
@@ -446,6 +473,33 @@ app.get('/api/dms', (req, res) => {
     return res.json({ success: true, dms: [] });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message, dms: [] });
+  }
+});
+
+app.post('/api/dms/sync', (req, res) => {
+  if (process.env.SYNC_SECRET && req.headers['x-sync-secret'] !== process.env.SYNC_SECRET) {
+    return res.status(401).json({ success: false, error: 'Unauthorized' });
+  }
+  const dmsFile = path.join(__dirname, 'dms-log.json');
+  try {
+    const incoming = Array.isArray(req.body) ? req.body : [req.body];
+    let list = [];
+    if (fs.existsSync(dmsFile)) {
+      try { list = JSON.parse(fs.readFileSync(dmsFile, 'utf-8') || '[]'); } catch { list = []; }
+    }
+    for (const entry of incoming) {
+      if (!entry || typeof entry !== 'object') continue;
+      const idx = list.findIndex(item => {
+        if (entry.reel && item.reel && item.reel.shortcode === entry.reel.shortcode) return true;
+        return item.sender === entry.sender && item.text === entry.text;
+      });
+      if (idx >= 0) list[idx] = { ...list[idx], ...entry };
+      else list.push(entry);
+    }
+    fs.writeFileSync(dmsFile, JSON.stringify(list.slice(-500), null, 2), 'utf-8');
+    return res.json({ success: true, count: list.length });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 

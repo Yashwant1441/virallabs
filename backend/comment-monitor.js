@@ -96,8 +96,28 @@ try {
 } catch (e) { }
 
 // -------------------------------------------------------------
-// Helper: Save or Update comment in comments-log.json
+// Helper: Save or Update comment in comments-log.json & sync to Render
 // -------------------------------------------------------------
+const REMOTE_API_URL = (process.env.REMOTE_API_URL || 'https://virallabs.onrender.com').replace(/\/+$/, '');
+
+function pushCommentToRemote(payload) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.SYNC_SECRET) headers['x-sync-secret'] = process.env.SYNC_SECRET;
+  fetch(`${REMOTE_API_URL}/api/comments/sync`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+// Initial sync of existing local comments on startup
+try {
+  if (fs.existsSync(LOGS_FILE)) {
+    const existingLogs = JSON.parse(fs.readFileSync(LOGS_FILE, 'utf-8') || '[]');
+    if (Array.isArray(existingLogs) && existingLogs.length > 0) pushCommentToRemote(existingLogs.slice(-100));
+  }
+} catch {}
+
 function saveOrUpdateCommentLog(item) {
   try {
     let logs = [];
@@ -118,6 +138,7 @@ function saveOrUpdateCommentLog(item) {
       logs.push(item);
     }
     fs.writeFileSync(LOGS_FILE, JSON.stringify(logs, null, 2), 'utf-8');
+    pushCommentToRemote(item);
   } catch (e) { }
 }
 

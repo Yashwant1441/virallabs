@@ -56,6 +56,20 @@ const processedMessages = new Set();
 
 // Path to store incoming direct messages
 const DMS_LOG_FILE = path.join(__dirname, 'dms-log.json');
+const REMOTE_API_URL = (process.env.REMOTE_API_URL || 'https://virallabs.onrender.com').replace(/\/+$/, '');
+
+function pushDmToRemote(payload) {
+  const headers = process.env.SYNC_SECRET ? { 'x-sync-secret': process.env.SYNC_SECRET } : {};
+  axios.post(`${REMOTE_API_URL}/api/dms/sync`, payload, { headers, timeout: 10000 }).catch(() => {});
+}
+
+// Initial sync of existing local DMs on startup
+try {
+  if (fs.existsSync(DMS_LOG_FILE)) {
+    const existingDms = JSON.parse(fs.readFileSync(DMS_LOG_FILE, 'utf-8') || '[]');
+    if (Array.isArray(existingDms) && existingDms.length > 0) pushDmToRemote(existingDms.slice(-100));
+  }
+} catch {}
 
 function recordDmEvent(entry) {
   try {
@@ -78,6 +92,7 @@ function recordDmEvent(entry) {
       list.push(entry);
     }
     fs.writeFileSync(DMS_LOG_FILE, JSON.stringify(list, null, 2), 'utf-8');
+    pushDmToRemote(entry);
   } catch (err) {}
 }
 
