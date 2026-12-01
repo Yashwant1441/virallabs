@@ -29,6 +29,8 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './components/ui/tabs';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('dms'); // 'dms', 'comments', or 'downloader'
   const [url, setUrl] = useState('');
@@ -60,7 +62,7 @@ export default function App() {
   const fetchDms = async () => {
     try {
       setIsRefreshingDms(true);
-      const res = await fetch('http://localhost:5000/api/dms');
+      const res = await fetch(`${API_BASE_URL}/api/dms`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.dms)) {
@@ -78,7 +80,7 @@ export default function App() {
   const fetchComments = async () => {
     try {
       setIsRefreshing(true);
-      const res = await fetch('http://localhost:5000/api/comments');
+      const res = await fetch(`${API_BASE_URL}/api/comments`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.comments)) {
@@ -147,7 +149,7 @@ export default function App() {
     setLoading(true);
 
     try {
-      const response = await fetch(`http://localhost:5000/api/reel/info?url=${encodeURIComponent(trimmedUrl)}`);
+      const response = await fetch(`${API_BASE_URL}/api/reel/info?url=${encodeURIComponent(trimmedUrl)}`);
       const data = await response.json();
 
       if (!response.ok || !data.success) {
@@ -423,7 +425,7 @@ export default function App() {
                           <video
                             controls
                             preload="metadata"
-                            src={`http://localhost:5000/downloads/${item.reel.fileName}`}
+                            src={`${API_BASE_URL}/downloads/${item.reel.fileName}`}
                             className="w-full max-h-[460px] object-contain"
                           />
                         </div>
@@ -965,7 +967,7 @@ export default function App() {
 
                     <div className="space-y-2.5 pt-4">
                       <a
-                        href={`http://localhost:5000/api/reel/download?videoUrl=${encodeURIComponent(reelData.videoUrl)}`}
+                        href={`${API_BASE_URL}/api/reel/download?videoUrl=${encodeURIComponent(reelData.videoUrl)}`}
                         className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm py-3 px-4 rounded-lg flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition cursor-pointer"
                       >
                         <Download className="h-4 w-4" />

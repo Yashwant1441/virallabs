@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: virallabs-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PUPPETEER_SKIP_DOWNLOAD
+        value: "true"
+      - key: TWELVE_LABS_API_KEY
+        sync: false
+      - key: PAGE_ACCESS_TOKEN
+        sync: false
