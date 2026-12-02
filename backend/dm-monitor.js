@@ -22,7 +22,8 @@ if (twelveLabsClient) {
 }
 
 // Session storage folder (dedicated DMs profile to prevent locks)
-const SESSION_DIR = path.join(__dirname, 'insta_session_dms');
+const IG_USER = (process.env.IG_USER || '').trim().replace(/^@+/, '').toLowerCase();
+const SESSION_DIR = path.join(__dirname, IG_USER ? `insta_session_dms_${IG_USER}` : 'insta_session_dms');
 
 // Clear stale lock files if left over from a previous crash
 const lockFiles = ['DevToolsActivePort', 'lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket'];
@@ -55,12 +56,13 @@ try {
 const processedMessages = new Set();
 
 // Path to store incoming direct messages
-const DMS_LOG_FILE = path.join(__dirname, 'dms-log.json');
+const DMS_LOG_FILE = path.join(__dirname, IG_USER ? `dms-log-${IG_USER}.json` : 'dms-log.json');
 const REMOTE_API_URL = (process.env.REMOTE_API_URL || 'https://virallabs.onrender.com').replace(/\/+$/, '');
 
 function pushDmToRemote(payload) {
   const headers = process.env.SYNC_SECRET ? { 'x-sync-secret': process.env.SYNC_SECRET } : {};
-  axios.post(`${REMOTE_API_URL}/api/dms/sync`, payload, { headers, timeout: 10000 }).catch(() => {});
+  const qs = IG_USER ? `?username=${encodeURIComponent(IG_USER)}` : '';
+  axios.post(`${REMOTE_API_URL}/api/dms/sync${qs}`, payload, { headers, timeout: 10000 }).catch(() => {});
 }
 
 // Initial sync of existing local DMs on startup

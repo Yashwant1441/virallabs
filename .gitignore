@@ -15,6 +15,8 @@ insta_session_*/
 */insta_session_*/
 ig-mobile-session.json
 */ig-mobile-session.json
+sessions/
+*/sessions/
 
 # Local Downloaded Media
 downloads/
@@ -25,8 +27,10 @@ downloads/
 # Local Runtime & Activity Logs
 comments-log.json
 */comments-log.json
+*/comments-log-*.json
 dms-log.json
 */dms-log.json
+*/dms-log-*.json
 *.log
 npm-debug.log*
 yarn-debug.log*

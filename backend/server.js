@@ -5,9 +5,31 @@ import * as cheerio from 'cheerio';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
+import { IgApiClient, IgLoginTwoFactorRequiredError, IgCheckpointError } from 'instagram-private-api';
+import mongoose from 'mongoose';
+import ReelScript from './models/ReelScript.js';
 
 dotenv.config();
+
+const isMongoConnected = () => mongoose.connection.readyState === 1;
+
+async function connectMongo() {
+  const uri = (process.env.MONGODB_URI || '').trim();
+  if (!uri) {
+    console.log('ℹ️  MONGODB_URI not set in .env — using local JSON log files.');
+    return;
+  }
+  try {
+    await mongoose.connect(uri);
+    console.log('✅ Connected to MongoDB for Reel & Twelve Labs Script storage.');
+  } catch (err) {
+    console.error('❌ MongoDB connection failed (falling back to JSON logs):', err.message);
+  }
+}
+
+connectMongo();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +37,169 @@ const __dirname = path.dirname(__filename);
 const DOWNLOADS_DIR = path.join(__dirname, '..', 'downloads');
 if (!fs.existsSync(DOWNLOADS_DIR)) {
   fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
+}
+
+const SESSIONS_DIR = path.join(__dirname, 'sessions');
+if (!fs.existsSync(SESSIONS_DIR)) {
+  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+}
+
+const pendingAuths = new Map();
+const activeMonitors = new Map(); // username -> { dmProc, commentProc }
+
+async function getPuppeteer() {
+  try {
+    const mod = await import('puppeteer');
+    return mod.default || mod;
+  } catch {
+    return null;
+  }
+}
+
+async function seedOnePuppeteerDir(puppeteer, dirPath, cookies) {
+  const b = await puppeteer.launch({
+    headless: 'new',
+    userDataDir: dirPath,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  });
+  try {
+    const p = await b.newPage();
+    await p.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => { });
+    if (Array.isArray(cookies) && cookies.length > 0) {
+      await p.setCookie(...cookies);
+    }
+  } finally {
+    await b.close();
+  }
+}
+
+function extractPuppeteerCookiesFromIg(ig) {
+  try {
+    const jar = ig.state.cookieJar.toJSON();
+    return (jar.cookies || [])
+      .map(c => ({
+        name: c.key,
+        value: c.value,
+        domain: c.domain ? (c.domain.startsWith('.') ? c.domain : `.${c.domain}`) : '.instagram.com',
+        path: c.path || '/',
+        httpOnly: Boolean(c.httpOnly),
+        secure: c.secure !== false,
+      }))
+      .filter(c => c.name && c.value);
+  } catch {
+    return [];
+  }
+}
+
+async function seedPuppeteerAndStartMonitors(ig, safe) {
+  const puppeteer = await getPuppeteer();
+  if (!puppeteer) return false;
+  const cookies = extractPuppeteerCookiesFromIg(ig);
+  if (!cookies.some(c => c.name === 'sessionid')) return false;
+  try {
+    await seedOnePuppeteerDir(puppeteer, path.join(__dirname, `insta_session_dms_${safe}`), cookies);
+    await seedOnePuppeteerDir(puppeteer, path.join(__dirname, `insta_session_comments_${safe}`), cookies);
+    return startUserMonitors(safe);
+  } catch {
+    return false;
+  }
+}
+
+function stopUserMonitors(safe) {
+  const entry = activeMonitors.get(safe);
+  if (!entry) return;
+  try { entry.dmProc?.kill(); } catch { }
+  try { entry.commentProc?.kill(); } catch { }
+  activeMonitors.delete(safe);
+}
+
+function startUserMonitors(safe) {
+  if (!safe || activeMonitors.has(safe)) return false;
+  const selfUrl = `http://127.0.0.1:${process.env.PORT || 5000}`;
+  const childEnv = {
+    ...process.env,
+    IG_USER: safe,
+    HEADLESS: 'true',
+    REMOTE_API_URL: selfUrl,
+  };
+  const dmProc = spawn(process.execPath, ['dm-monitor.js'], { cwd: __dirname, env: childEnv, stdio: 'ignore' });
+  const commentProc = spawn(process.execPath, ['comment-monitor.js'], { cwd: __dirname, env: childEnv, stdio: 'ignore' });
+  dmProc.on('exit', () => {
+    const cur = activeMonitors.get(safe);
+    if (cur && cur.dmProc === dmProc) cur.dmProc = null;
+    if (cur && !cur.dmProc && !cur.commentProc) activeMonitors.delete(safe);
+  });
+  commentProc.on('exit', () => {
+    const cur = activeMonitors.get(safe);
+    if (cur && cur.commentProc === commentProc) cur.commentProc = null;
+    if (cur && !cur.dmProc && !cur.commentProc) activeMonitors.delete(safe);
+  });
+  activeMonitors.set(safe, { dmProc, commentProc, startedAt: new Date().toISOString() });
+  console.log(`🚀 Started DM + Comment monitors for @${safe}`);
+  return true;
+}
+
+function ensureUserMonitors(username) {
+  const safe = sanitizeUsername(username);
+  if (!safe || activeMonitors.has(safe)) return false;
+  if (fs.existsSync(getSessionFile(safe))) {
+    return startUserMonitors(safe);
+  }
+  return false;
+}
+
+function autoStartSavedUserMonitors() {
+  try {
+    if (!fs.existsSync(SESSIONS_DIR)) return;
+    const files = fs.readdirSync(SESSIONS_DIR).filter((f) => f.endsWith('.json'));
+    for (const file of files) {
+      const safe = sanitizeUsername(file.replace(/\.json$/, ''));
+      if (safe && !activeMonitors.has(safe)) {
+        startUserMonitors(safe);
+      }
+    }
+  } catch (err) {
+    console.error('⚠️ Auto-start saved monitors error:', err.message);
+  }
+}
+
+function sanitizeUsername(u) {
+  return String(u || '').trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9._]/g, '');
+}
+
+function getSessionFile(username) {
+  const safe = sanitizeUsername(username);
+  return safe ? path.join(SESSIONS_DIR, `${safe}.json`) : null;
+}
+
+function getUserLogFile(baseName, username) {
+  const safe = sanitizeUsername(username);
+  return path.join(__dirname, safe ? `${baseName}-${safe}.json` : `${baseName}.json`);
+}
+
+function createIgClient(username) {
+  const ig = new IgApiClient();
+  ig.state.constants = {
+    ...ig.state.constants,
+    APP_VERSION: '315.0.0.29.109',
+    APP_VERSION_CODE: '562817291',
+    BLOKS_VERSION_ID: '5f56efad6821231c03eb4f6479f8e83df3f4817b6543f431fb9cfb07b55d2374',
+  };
+  ig.state.generateDevice(username);
+  ig.state.deviceString = '33/13; 420dpi; 1080x2400; samsung; SM-G991B; o1s; exynos2100';
+  ig.state.build = 'QP1A.190711.020';
+  return ig;
+}
+
+async function saveIgSession(ig, username) {
+  const safe = sanitizeUsername(username);
+  const file = getSessionFile(safe);
+  const sessionData = await ig.state.serialize();
+  sessionData.constants = ig.state.constants;
+  sessionData.deviceString = ig.state.deviceString;
+  sessionData.savedAt = new Date().toISOString();
+  fs.writeFileSync(file, JSON.stringify(sessionData, null, 2), 'utf-8');
+  return safe;
 }
 
 const VERIFY_TOKEN = 'yash_reel_downloader_secret_2026';
@@ -416,10 +601,201 @@ async function saveWebhookReel(shortcode, senderId) {
 }
 
 // ==========================================================================
+// API ROUTES: Per-User Instagram Login & Session Storage (Company Staff)
+// ==========================================================================
+app.get('/api/auth/status', (req, res) => {
+  const safe = sanitizeUsername(req.query.username);
+  if (!safe) return res.json({ success: true, connected: false, monitorsRunning: false });
+  const file = getSessionFile(safe);
+  const exists = Boolean(file && fs.existsSync(file));
+  let savedAt = null;
+  if (exists) {
+    try { savedAt = JSON.parse(fs.readFileSync(file, 'utf-8')).savedAt || null; } catch { }
+  }
+  return res.json({ success: true, connected: exists, username: safe, savedAt, monitorsRunning: activeMonitors.has(safe) });
+});
+
+app.post('/api/auth/connect', (req, res) => {
+  const safe = sanitizeUsername(req.body?.username);
+  if (!safe) {
+    return res.status(400).json({ success: false, error: 'Instagram username is required.' });
+  }
+  const file = getSessionFile(safe);
+  const dmsDir = path.join(__dirname, `insta_session_dms_${safe}`);
+  const hasSession = Boolean((file && fs.existsSync(file)) || fs.existsSync(dmsDir));
+  if (!hasSession) {
+    return res.status(404).json({
+      success: false,
+      needsAdminSetup: true,
+      error: `@${safe} is not set up on this server yet. Switch to "1-Time Admin Setup" on the server to log in once.`,
+    });
+  }
+  if (file && !fs.existsSync(file)) {
+    fs.writeFileSync(file, JSON.stringify({ username: safe, mode: 'puppeteer_dir', savedAt: new Date().toISOString() }, null, 2), 'utf-8');
+  }
+  const monitorsStarted = startUserMonitors(safe);
+  return res.json({
+    success: true,
+    username: safe,
+    monitorsRunning: activeMonitors.has(safe),
+    monitorsStarted,
+    message: `Connected to @${safe}! DM & Comment monitors active.`,
+  });
+});
+
+app.post('/api/auth/browser-login', async (req, res) => {
+  const safe = sanitizeUsername(req.body?.username);
+  if (!safe) {
+    return res.status(400).json({ success: false, error: 'Instagram username is required.' });
+  }
+  const puppeteer = await getPuppeteer();
+  if (!puppeteer) {
+    return res.status(500).json({ success: false, error: 'Chrome/Puppeteer is not installed on this server.' });
+  }
+
+  let browser = null;
+  try {
+    const dmsDir = path.join(__dirname, `insta_session_dms_${safe}`);
+    browser = await puppeteer.launch({
+      headless: false,
+      userDataDir: dmsDir,
+      defaultViewport: null,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--start-maximized'],
+    });
+    const page = await browser.newPage();
+    await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+    // Wait up to 3 minutes for the Admin/User to finish logging in manually in Chrome
+    let loggedInCookies = null;
+    for (let i = 0; i < 90; i++) {
+      if (!browser.connected) break;
+      const cookies = await page.cookies('https://www.instagram.com').catch(() => []);
+      if (cookies.some(c => c.name === 'sessionid' && c.value)) {
+        loggedInCookies = cookies;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+
+    if (!loggedInCookies) {
+      if (browser.connected) await browser.close();
+      return res.status(408).json({ success: false, error: 'Login timed out or Chrome window was closed before completing login.' });
+    }
+
+    await browser.close();
+    await seedOnePuppeteerDir(puppeteer, path.join(__dirname, `insta_session_comments_${safe}`), loggedInCookies);
+    const file = getSessionFile(safe);
+    fs.writeFileSync(file, JSON.stringify({ username: safe, mode: 'puppeteer_manual', savedAt: new Date().toISOString() }, null, 2), 'utf-8');
+    const monitorsStarted = startUserMonitors(safe);
+    return res.json({
+      success: true,
+      username: safe,
+      monitorsStarted,
+      message: `1-time setup complete for @${safe}! DM & Comment monitors started.`,
+    });
+  } catch (err) {
+    if (browser) { try { await browser.close(); } catch {} }
+    return res.status(500).json({ success: false, error: err.message || 'Could not open Chrome login window.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const rawUser = req.body?.username;
+  const password = String(req.body?.password || '').trim();
+  const safe = sanitizeUsername(rawUser);
+  if (!safe || !password) {
+    return res.status(400).json({ success: false, error: 'Instagram username and password are required.' });
+  }
+
+  // Use Mobile API (IgApiClient) first: avoids web reCAPTCHA, handles 2FA/Email OTP cleanly,
+  // and injects real sessionid cookies into insta_session_dms_<user> & insta_session_comments_<user>.
+  const ig = createIgClient(safe);
+  try {
+    try { await ig.simulate.preLoginFlow(); } catch { }
+    const loggedInUser = await ig.account.login(safe, password);
+    try { await ig.simulate.postLoginFlow(); } catch { }
+    await saveIgSession(ig, safe);
+    const monitorsStarted = await seedPuppeteerAndStartMonitors(ig, safe);
+    return res.json({
+      success: true,
+      username: loggedInUser.username || safe,
+      monitorsStarted,
+      message: monitorsStarted
+        ? 'Instagram logged in & DM/Comment monitors started!'
+        : 'Instagram session saved!',
+    });
+  } catch (err) {
+    if (err instanceof IgLoginTwoFactorRequiredError) {
+      const info = err.response?.body?.two_factor_info || {};
+      pendingAuths.set(safe, { ig, mode: '2fa', twoFactorIdentifier: info.two_factor_identifier, ts: Date.now() });
+      return res.json({ success: false, requiresCode: true, mode: '2fa', username: safe, message: 'Enter your 6-digit 2FA code.' });
+    }
+    if (err instanceof IgCheckpointError) {
+      try {
+        await ig.challenge.auto(true);
+        pendingAuths.set(safe, { ig, mode: 'challenge', ts: Date.now() });
+        return res.json({ success: false, requiresCode: true, mode: 'challenge', username: safe, message: 'Instagram sent a verification code to your email/SMS. Enter it below.' });
+      } catch (cErr) {
+        return res.status(400).json({ success: false, error: `Challenge failed: ${cErr.message}` });
+      }
+    }
+    return res.status(401).json({ success: false, error: err.message || 'Instagram login failed.' });
+  }
+});
+
+app.post('/api/auth/verify', async (req, res) => {
+  const safe = sanitizeUsername(req.body?.username);
+  const code = String(req.body?.code || '').trim();
+  const pending = pendingAuths.get(safe);
+  if (!pending || !code) {
+    return res.status(400).json({ success: false, error: 'No pending verification or empty code. Please login again.' });
+  }
+  try {
+    if (pending.mode === '2fa') {
+      await pending.ig.account.twoFactorLogin({
+        username: safe,
+        verificationCode: code,
+        twoFactorIdentifier: pending.twoFactorIdentifier,
+        verificationMethod: '1',
+      });
+    } else {
+      await pending.ig.challenge.sendSecurityCode(code);
+    }
+    await saveIgSession(pending.ig, safe);
+    pendingAuths.delete(safe);
+    const monitorsStarted = await seedPuppeteerAndStartMonitors(pending.ig, safe);
+    return res.json({
+      success: true,
+      username: safe,
+      monitorsStarted,
+      message: monitorsStarted
+        ? 'Verified & DM/Comment monitors started!'
+        : 'Verified and Instagram session saved!',
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message || 'Verification failed.' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const safe = sanitizeUsername(req.body?.username);
+  stopUserMonitors(safe);
+  const file = getSessionFile(safe);
+  if (file && fs.existsSync(file)) {
+    try { fs.unlinkSync(file); } catch { }
+  }
+  const pending = pendingAuths.get(safe);
+  if (pending?.browser) { try { pending.browser.close(); } catch { } }
+  pendingAuths.delete(safe);
+  return res.json({ success: true });
+});
+
+// ==========================================================================
 // API ROUTE: Fetch Real-Time Logged Reel Comments for Frontend UI
 // ==========================================================================
 app.get('/api/comments', (req, res) => {
-  const logFile = path.join(__dirname, 'comments-log.json');
+  ensureUserMonitors(req.query.username);
+  const logFile = getUserLogFile('comments-log', req.query.username);
   try {
     if (fs.existsSync(logFile)) {
       const raw = fs.readFileSync(logFile, 'utf-8');
@@ -436,7 +812,7 @@ app.post('/api/comments/sync', (req, res) => {
   if (process.env.SYNC_SECRET && req.headers['x-sync-secret'] !== process.env.SYNC_SECRET) {
     return res.status(401).json({ success: false, error: 'Unauthorized' });
   }
-  const logFile = path.join(__dirname, 'comments-log.json');
+  const logFile = getUserLogFile('comments-log', req.query.username || req.headers['x-ig-user']);
   try {
     const incoming = Array.isArray(req.body) ? req.body : [req.body];
     let logs = [];
@@ -462,25 +838,65 @@ app.post('/api/comments/sync', (req, res) => {
 // ==========================================================================
 // API ROUTE: Fetch Real-Time Logged Direct Messages & Reels for Frontend UI
 // ==========================================================================
-app.get('/api/dms', (req, res) => {
-  const dmsFile = path.join(__dirname, 'dms-log.json');
+app.get('/api/dms', async (req, res) => {
+  ensureUserMonitors(req.query.username);
+  const username = sanitizeUsername(req.query.username) || 'default';
+  const dmsFile = getUserLogFile('dms-log', req.query.username);
   try {
+    if (isMongoConnected()) {
+      const docs = await ReelScript.find({ igUser: username })
+        .sort({ timestamp: -1, createdAt: -1 })
+        .limit(500)
+        .lean();
+      if (docs.length > 0) {
+        return res.json({ success: true, dms: docs, source: 'mongodb' });
+      }
+    }
     if (fs.existsSync(dmsFile)) {
       const raw = fs.readFileSync(dmsFile, 'utf-8');
       const data = JSON.parse(raw || '[]');
-      return res.json({ success: true, dms: data });
+      return res.json({ success: true, dms: data.slice().reverse(), source: 'json' });
     }
-    return res.json({ success: true, dms: [] });
+    return res.json({ success: true, dms: [], source: isMongoConnected() ? 'mongodb' : 'json' });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message, dms: [] });
   }
 });
 
-app.post('/api/dms/sync', (req, res) => {
+app.get('/api/scripts', async (req, res) => {
+  const username = sanitizeUsername(req.query.username) || 'default';
+  const dmsFile = getUserLogFile('dms-log', req.query.username);
+  try {
+    if (isMongoConnected()) {
+      const docs = await ReelScript.find({
+        igUser: username,
+        hasReel: true,
+        'reel.aiAnalysis': { $exists: true, $ne: '' },
+      })
+        .sort({ timestamp: -1, createdAt: -1 })
+        .limit(500)
+        .lean();
+      return res.json({ success: true, scripts: docs, source: 'mongodb' });
+    }
+    if (fs.existsSync(dmsFile)) {
+      const raw = fs.readFileSync(dmsFile, 'utf-8');
+      const data = JSON.parse(raw || '[]');
+      const scripts = data.filter((d) => d.hasReel && d.reel?.aiAnalysis).slice().reverse();
+      return res.json({ success: true, scripts, source: 'json' });
+    }
+    return res.json({ success: true, scripts: [], source: 'json' });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message, scripts: [] });
+  }
+});
+
+app.post('/api/dms/sync', async (req, res) => {
   if (process.env.SYNC_SECRET && req.headers['x-sync-secret'] !== process.env.SYNC_SECRET) {
     return res.status(401).json({ success: false, error: 'Unauthorized' });
   }
-  const dmsFile = path.join(__dirname, 'dms-log.json');
+  const rawUser = req.query.username || req.headers['x-ig-user'];
+  const username = sanitizeUsername(rawUser) || 'default';
+  const dmsFile = getUserLogFile('dms-log', rawUser);
   try {
     const incoming = Array.isArray(req.body) ? req.body : [req.body];
     let list = [];
@@ -495,9 +911,32 @@ app.post('/api/dms/sync', (req, res) => {
       });
       if (idx >= 0) list[idx] = { ...list[idx], ...entry };
       else list.push(entry);
+
+      if (isMongoConnected()) {
+        const filter = entry.reel?.shortcode
+          ? { igUser: username, 'reel.shortcode': entry.reel.shortcode }
+          : { igUser: username, sender: entry.sender || '', text: entry.text || '' };
+        const updateDoc = {
+          igUser: username,
+          id: entry.id,
+          sender: entry.sender || '',
+          text: entry.text || '',
+          time: entry.time,
+          timestamp: entry.timestamp || Date.now(),
+          hasReel: Boolean(entry.hasReel),
+        };
+        if (entry.reel) {
+          updateDoc.reel = entry.reel;
+        }
+        await ReelScript.findOneAndUpdate(
+          filter,
+          { $set: updateDoc },
+          { upsert: true, new: true }
+        );
+      }
     }
     fs.writeFileSync(dmsFile, JSON.stringify(list.slice(-500), null, 2), 'utf-8');
-    return res.json({ success: true, count: list.length });
+    return res.json({ success: true, count: list.length, mongoSaved: isMongoConnected() });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -526,7 +965,7 @@ app.use('/downloads', express.static(DOWNLOADS_DIR));
 
 // Health check endpoint
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', server: 'ReelFetch API' });
+  res.json({ status: 'ok', server: 'ReelFetch API', mongoConnected: isMongoConnected() });
 });
 
 app.listen(PORT, () => {
@@ -535,5 +974,6 @@ app.listen(PORT, () => {
   console.log(`👉 Info API:     http://localhost:${PORT}/api/reel/info?url=...`);
   console.log(`👉 Download API: http://localhost:${PORT}/api/reel/download?videoUrl=...`);
   console.log(`=======================================================`);
+  autoStartSavedUserMonitors();
 });
 

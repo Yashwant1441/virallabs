@@ -50,6 +50,69 @@ export default function App() {
   const [dmSearchQuery, setDmSearchQuery] = useState('');
   const [isRefreshingDms, setIsRefreshingDms] = useState(false);
   const [copiedScriptId, setCopiedScriptId] = useState(null);
+  const [scriptSearchQuery, setScriptSearchQuery] = useState('');
+  const [selectedScriptReel, setSelectedScriptReel] = useState(null);
+  const [scriptPage, setScriptPage] = useState(1);
+
+  // Per-staff Instagram Login & Session state
+  const [igUser, setIgUser] = useState(() => localStorage.getItem('reelflow_ig_user') || '');
+  const [showLoginModal, setShowLoginModal] = useState(() => !localStorage.getItem('reelflow_ig_user'));
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginMode, setLoginMode] = useState('connect'); // 'connect' (Employee) | 'admin' (1-Time Chrome)
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [loginInfo, setLoginInfo] = useState('');
+
+  const handleIgLogin = async (e) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoginInfo(loginMode === 'admin' ? 'Chrome window opened on the server/PC. Please log into Instagram there...' : '');
+    setLoginLoading(true);
+    try {
+      const endpoint = loginMode === 'admin' ? '/api/auth/browser-login' : '/api/auth/connect';
+      const res = await fetch(`${API_BASE_URL}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: loginUsername }),
+      });
+      const data = await res.json();
+      if (data.success && data.username) {
+        localStorage.setItem('reelflow_ig_user', data.username);
+        setIgUser(data.username);
+        setShowLoginModal(false);
+        setLoginInfo('');
+        fetchDms(data.username);
+        fetchComments(data.username);
+      } else {
+        setLoginInfo('');
+        if (data.needsAdminSetup) setLoginMode('admin');
+        setLoginError(data.error || 'Could not connect Instagram account.');
+      }
+    } catch (err) {
+      setLoginInfo('');
+      setLoginError(err.message || 'Could not reach backend server.');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleIgLogout = async () => {
+    const cur = igUser;
+    localStorage.removeItem('reelflow_ig_user');
+    setIgUser('');
+    setDms([]);
+    setComments([]);
+    setLoginError('');
+    setLoginInfo('');
+    setShowLoginModal(true);
+    if (cur) {
+      fetch(`${API_BASE_URL}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cur }),
+      }).catch(() => { });
+    }
+  };
 
   const handleCopyScript = (id, text) => {
     if (!text) return;
@@ -58,15 +121,73 @@ export default function App() {
     setTimeout(() => setCopiedScriptId(null), 2500);
   };
 
+  const renderInlineBold = (line) => {
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    return parts.map((part, idx) =>
+      part.startsWith('**') && part.endsWith('**') ? (
+        <strong key={idx} className="font-semibold text-zinc-100">
+          {part.slice(2, -2)}
+        </strong>
+      ) : (
+        <span key={idx}>{part}</span>
+      )
+    );
+  };
+
+  const renderFormattedAnalysis = (text) => {
+    if (!text) return null;
+    return text.split('\n').map((rawLine, idx) => {
+      const line = rawLine.trim();
+      if (!line) return <div key={idx} className="h-1.5" />;
+
+      if (line.startsWith('### ')) {
+        return (
+          <h4 key={idx} className="text-xs font-semibold text-purple-300 pt-2">
+            {renderInlineBold(line.slice(4))}
+          </h4>
+        );
+      }
+      if (line.startsWith('## ')) {
+        return (
+          <h3 key={idx} className="text-[13px] font-semibold text-zinc-100 pt-2.5 pb-0.5 border-b border-zinc-800/70">
+            {renderInlineBold(line.slice(3))}
+          </h3>
+        );
+      }
+      if (line.startsWith('# ')) {
+        return (
+          <h2 key={idx} className="text-[13px] font-bold tracking-wide text-purple-200 pt-3 first:pt-0 pb-1.5 border-b border-purple-800/40">
+            {renderInlineBold(line.slice(2))}
+          </h2>
+        );
+      }
+      if (line.startsWith('- ') || line.startsWith('* ')) {
+        return (
+          <div key={idx} className="flex items-start gap-2.5 pl-1 text-xs text-zinc-300 leading-relaxed">
+            <span className="w-1.5 h-1.5 rounded-full bg-purple-400/80 mt-1.5 shrink-0" />
+            <div className="flex-1 min-w-0">{renderInlineBold(line.slice(2))}</div>
+          </div>
+        );
+      }
+      return (
+        <p key={idx} className="text-xs text-zinc-300 leading-relaxed">
+          {renderInlineBold(line)}
+        </p>
+      );
+    });
+  };
+
   // Fetch direct messages from backend /api/dms
-  const fetchDms = async () => {
+  const fetchDms = async (userOverride) => {
+    const activeUser = userOverride !== undefined ? userOverride : igUser;
+    const qs = activeUser ? `?username=${encodeURIComponent(activeUser)}` : '';
     try {
       setIsRefreshingDms(true);
-      const res = await fetch(`${API_BASE_URL}/api/dms`);
+      const res = await fetch(`${API_BASE_URL}/api/dms${qs}`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.dms)) {
-          setDms([...data.dms].reverse());
+          setDms(data.dms);
           setBackendConnected(true);
         }
       }
@@ -77,10 +198,12 @@ export default function App() {
   };
 
   // Fetch comments from backend /api/comments
-  const fetchComments = async () => {
+  const fetchComments = async (userOverride) => {
+    const activeUser = userOverride !== undefined ? userOverride : igUser;
+    const qs = activeUser ? `?username=${encodeURIComponent(activeUser)}` : '';
     try {
       setIsRefreshing(true);
-      const res = await fetch(`${API_BASE_URL}/api/comments`);
+      const res = await fetch(`${API_BASE_URL}/api/comments${qs}`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.comments)) {
@@ -100,14 +223,14 @@ export default function App() {
 
   // Poll comments and DMs every 3 seconds
   useEffect(() => {
-    fetchComments();
-    fetchDms();
+    fetchComments(igUser);
+    fetchDms(igUser);
     const interval = setInterval(() => {
-      fetchComments();
-      fetchDms();
+      fetchComments(igUser);
+      fetchDms(igUser);
     }, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [igUser]);
 
   // Paste directly from clipboard
   const handlePaste = async () => {
@@ -179,6 +302,24 @@ export default function App() {
     return (d.sender || '').toLowerCase().includes(q) || (d.text || '').toLowerCase().includes(q);
   });
 
+  // Twelve Labs AI Scripts & Descriptions
+  const aiScripts = dms.filter((d) => d.hasReel && d.reel?.aiAnalysis);
+  const filteredScripts = aiScripts.filter((d) => {
+    const q = scriptSearchQuery.toLowerCase();
+    return (
+      (d.sender || '').toLowerCase().includes(q) ||
+      (d.text || '').toLowerCase().includes(q) ||
+      (d.reel?.aiAnalysis || '').toLowerCase().includes(q)
+    );
+  });
+  const SCRIPTS_PER_PAGE = 6;
+  const totalScriptPages = Math.max(1, Math.ceil(filteredScripts.length / SCRIPTS_PER_PAGE));
+  const safeScriptPage = Math.min(scriptPage, totalScriptPages);
+  const paginatedScripts = filteredScripts.slice(
+    (safeScriptPage - 1) * SCRIPTS_PER_PAGE,
+    safeScriptPage * SCRIPTS_PER_PAGE
+  );
+
   // Filtered comments
   const filteredComments = comments.filter((c) => {
     const matchesSearch =
@@ -213,35 +354,163 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mode Switcher Tabs */}
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-auto">
-            <TabsList className="bg-zinc-900 border border-zinc-800">
-              <TabsTrigger value="dms" className="gap-2">
-                <MessageCircle className="h-3.5 w-3.5 text-indigo-400" />
-                <span>Direct Messages</span>
-                {totalDms > 0 && (
-                  <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[10px] bg-indigo-950/80 text-indigo-300 border border-indigo-800">
-                    {totalDms}
-                  </Badge>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="comments" className="gap-2">
-                <MessageSquare className="h-3.5 w-3.5 text-rose-400" />
-                <span>Comment Stream</span>
-                {totalComments > 0 && (
-                  <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[10px] bg-zinc-800 text-zinc-300">
-                    {totalComments}
-                  </Badge>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="downloader" className="gap-2">
-                <Download className="h-3.5 w-3.5 text-zinc-400" />
-                <span>Reel Downloader</span>
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+          {/* Mode Switcher Tabs + Staff Instagram Account Pill */}
+          <div className="flex items-center gap-3">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-auto">
+              <TabsList className="bg-zinc-900 border border-zinc-800">
+                <TabsTrigger value="dms" className="gap-2">
+                  <MessageCircle className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>Direct Messages</span>
+                  {totalDms > 0 && (
+                    <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[10px] bg-indigo-950/80 text-indigo-300 border border-indigo-800">
+                      {totalDms}
+                    </Badge>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="scripts" className="gap-2">
+                  <Sparkles className="h-3.5 w-3.5 text-purple-400" />
+                  <span>AI Scripts</span>
+                  {aiScripts.length > 0 && (
+                    <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[10px] bg-purple-950/80 text-purple-300 border border-purple-800">
+                      {aiScripts.length}
+                    </Badge>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="comments" className="gap-2">
+                  <MessageSquare className="h-3.5 w-3.5 text-rose-400" />
+                  <span>Comment Stream</span>
+                  {totalComments > 0 && (
+                    <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[10px] bg-zinc-800 text-zinc-300">
+                      {totalComments}
+                    </Badge>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="downloader" className="gap-2">
+                  <Download className="h-3.5 w-3.5 text-zinc-400" />
+                  <span>Reel Downloader</span>
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            {igUser ? (
+              <div className="hidden sm:flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5">
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                <span className="text-xs font-medium text-zinc-200">@{igUser}</span>
+                <button
+                  onClick={handleIgLogout}
+                  className="text-[11px] text-zinc-400 hover:text-rose-400 ml-1 transition"
+                  title="Disconnect / Switch Instagram Account"
+                >
+                  Logout
+                </button>
+              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShowLoginModal(true)}
+                className="hidden sm:flex border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800 text-xs"
+              >
+                Connect Instagram
+              </Button>
+            )}
+          </div>
         </div>
       </header>
+
+      {/* Staff Instagram Login Modal */}
+      {showLoginModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <Card className="w-full max-w-md bg-zinc-900 border-zinc-800 text-zinc-100 shadow-2xl">
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-lg flex items-center gap-2">
+                  <ShieldCheck className="h-5 w-5 text-rose-400" />
+                  <span>Connect Your Instagram</span>
+                </CardTitle>
+                <button
+                  onClick={() => setShowLoginModal(false)}
+                  className="text-zinc-500 hover:text-zinc-200"
+                  title="Close"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <CardDescription className="text-zinc-400 text-xs">
+                Log in with your own Instagram account. Your session is saved per-user on the server.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleIgLogin} className="space-y-3">
+                <div className="grid grid-cols-2 gap-2 p-1 bg-zinc-950 rounded-lg border border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => { setLoginMode('connect'); setLoginError(''); setLoginInfo(''); }}
+                    className={`text-xs py-1.5 rounded-md font-medium transition ${loginMode === 'connect' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}
+                  >
+                    Employee Connect
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setLoginMode('admin'); setLoginError(''); setLoginInfo(''); }}
+                    className={`text-xs py-1.5 rounded-md font-medium transition ${loginMode === 'admin' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}
+                  >
+                    1-Time Admin Setup
+                  </button>
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Instagram Username</label>
+                  <Input
+                    value={loginUsername}
+                    onChange={(e) => setLoginUsername(e.target.value)}
+                    placeholder="e.g. yash_patel"
+                    autoComplete="off"
+                    disabled={loginLoading}
+                    required
+                    className="bg-zinc-950 border-zinc-800 text-zinc-100"
+                  />
+                  <p className="text-[11px] text-zinc-500 mt-1.5">
+                    {loginMode === 'connect'
+                      ? 'Already set up by Admin? Enter your username to view your live DMs & Comments.'
+                      : 'Admin only: opens a Chrome window on the server for 1-time Instagram login.'}
+                  </p>
+                </div>
+
+                {loginInfo && (
+                  <div className="text-xs text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded p-2">
+                    {loginInfo}
+                  </div>
+                )}
+                {loginError && (
+                  <div className="text-xs text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded p-2">
+                    {loginError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setShowLoginModal(false)}
+                    className="text-xs text-zinc-400 hover:text-zinc-200"
+                  >
+                    Skip for now
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={loginLoading}
+                    className="bg-gradient-to-r from-rose-500 to-indigo-600 text-white text-xs font-semibold px-5"
+                  >
+                    {loginLoading
+                      ? (loginMode === 'admin' ? 'Waiting for Chrome login...' : 'Connecting...')
+                      : (loginMode === 'admin' ? 'Open Chrome Login Window' : 'Connect Account')}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <main className="max-w-5xl mx-auto px-4 py-8 flex-1 w-full">
@@ -420,81 +689,88 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* Direct Video Stream Player */}
-                        <div className="rounded-lg overflow-hidden bg-black border border-zinc-800/80 shadow-md">
-                          <video
-                            controls
-                            preload="metadata"
-                            src={`${API_BASE_URL}/downloads/${item.reel.fileName}`}
-                            className="w-full max-h-[460px] object-contain"
-                          />
-                        </div>
+                        {/* Side-by-Side Split: 9:16 Video Player + Twelve Labs AI Breakdown */}
+                        <div className="flex flex-col md:flex-row gap-4 items-stretch">
+                          {/* Left Column: Compact 9:16 Vertical Reel Player */}
+                          <div className="w-full max-w-[280px] md:w-[270px] shrink-0 mx-auto md:mx-0">
+                            <div className="rounded-xl overflow-hidden bg-black border border-zinc-800/80 shadow-lg aspect-[9/16] md:h-[480px] flex items-center justify-center">
+                              <video
+                                controls
+                                preload="metadata"
+                                src={`${API_BASE_URL}/downloads/${item.reel.fileName}`}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                          </div>
 
-                        {/* Twelve Labs Pegasus AI Analysis Section */}
-                        {item.reel.aiAnalysis ? (
-                          <div className="rounded-lg bg-zinc-950 border border-purple-900/40 p-4 space-y-3 shadow-inner">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
-                              <div className="flex items-center gap-2">
-                                <Sparkles className="h-4 w-4 text-purple-400" />
-                                <span className="font-semibold text-sm text-purple-300">
-                                  Twelve Labs Pegasus AI Script & Breakdown
+                          {/* Right Column: Twelve Labs Pegasus AI Analysis */}
+                          <div className="flex-1 min-w-0 flex flex-col">
+                            {item.reel.aiAnalysis ? (
+                              <div className="rounded-xl bg-zinc-950/90 border border-purple-900/40 flex flex-col md:h-[480px] max-h-[480px] shadow-inner overflow-hidden">
+                                <div className="px-4 py-3 border-b border-zinc-800/80 bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <Sparkles className="h-4 w-4 text-purple-400 shrink-0" />
+                                    <span className="font-semibold text-sm text-purple-300 truncate">
+                                      AI Script & Breakdown
+                                    </span>
+                                    <Badge variant="secondary" className="text-[10px] bg-purple-950/60 text-purple-300 border border-purple-800/60 shrink-0">
+                                      Pegasus
+                                    </Badge>
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleCopyScript(item.id, item.reel.aiAnalysis)}
+                                    className="h-7 text-xs gap-1.5 border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white shrink-0"
+                                  >
+                                    {copiedScriptId === item.id ? (
+                                      <>
+                                        <Check className="h-3 w-3 text-emerald-400" />
+                                        <span className="text-emerald-400">Copied!</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Clipboard className="h-3 w-3 text-zinc-400" />
+                                        <span>Copy Script</span>
+                                      </>
+                                    )}
+                                  </Button>
+                                </div>
+
+                                {/* Formatted Script Body */}
+                                <div className="flex-1 overflow-y-auto p-4 space-y-2 selection:bg-purple-500/30">
+                                  {renderFormattedAnalysis(item.reel.aiAnalysis)}
+                                </div>
+                              </div>
+                            ) : item.reel.aiStatus === 'ANALYZING...' ? (
+                              <div className="h-full min-h-[160px] p-5 rounded-xl bg-zinc-950/80 border border-purple-900/40 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  <RefreshCw className="h-4 w-4 text-purple-400 animate-spin shrink-0" />
+                                  <div className="text-xs">
+                                    <span className="font-semibold text-purple-300">Twelve Labs AI Analyzing Video...</span>
+                                    <p className="text-zinc-500 text-[11px] mt-1 leading-relaxed">
+                                      Pegasus 1.5 is indexing motion, scenes, and transcribing speech. Script will appear in ~10s.
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className="relative flex h-2 w-2 shrink-0">
+                                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-purple-500"></span>
                                 </span>
-                                <Badge variant="secondary" className="text-[10px] bg-purple-950/60 text-purple-300 border border-purple-800/60">
-                                  Auto-Generated
-                                </Badge>
                               </div>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleCopyScript(item.id, item.reel.aiAnalysis)}
-                                className="h-7 text-xs gap-1.5 border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white"
-                              >
-                                {copiedScriptId === item.id ? (
-                                  <>
-                                    <Check className="h-3 w-3 text-emerald-400" />
-                                    <span className="text-emerald-400">Copied!</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Clipboard className="h-3 w-3 text-zinc-400" />
-                                    <span>Copy Script</span>
-                                  </>
-                                )}
-                              </Button>
-                            </div>
-
-                            {/* Formatted Script Body */}
-                            <div className="text-xs text-zinc-300 leading-relaxed font-sans whitespace-pre-line p-3.5 bg-zinc-900/60 rounded-md border border-zinc-800/80 max-h-[400px] overflow-y-auto selection:bg-purple-500/30">
-                              {item.reel.aiAnalysis}
-                            </div>
-                          </div>
-                        ) : item.reel.aiStatus === 'ANALYZING...' ? (
-                          <div className="p-4 rounded-lg bg-zinc-950/80 border border-purple-900/40 flex items-center justify-between gap-3">
-                            <div className="flex items-center gap-2.5">
-                              <RefreshCw className="h-4 w-4 text-purple-400 animate-spin" />
-                              <div className="text-xs">
-                                <span className="font-semibold text-purple-300">Twelve Labs AI Analyzing Video...</span>
-                                <p className="text-zinc-500 text-[11px] mt-0.5">
-                                  Pegasus 1.5 is indexing motion, scenes, and transcribing speech. Script will appear in ~10s.
-                                </p>
+                            ) : (
+                              <div className="h-full min-h-[160px] p-5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex items-start gap-3">
+                                <Sparkles className="h-4 w-4 text-zinc-500 mt-0.5 shrink-0" />
+                                <div className="text-xs space-y-1.5">
+                                  <span className="font-semibold text-zinc-300">Twelve Labs AI Engine Connected</span>
+                                  <p className="text-zinc-500 leading-relaxed text-[11px]">
+                                    Configured with your API key. Shared Reels will automatically generate full scene breakdowns and transcripts.
+                                  </p>
+                                </div>
                               </div>
-                            </div>
-                            <span className="relative flex h-2 w-2">
-                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
-                              <span className="relative inline-flex rounded-full h-2 w-2 bg-purple-500"></span>
-                            </span>
+                            )}
                           </div>
-                        ) : (
-                          <div className="p-3.5 rounded-lg bg-zinc-950/80 border border-zinc-800 flex items-start gap-3">
-                            <Sparkles className="h-4 w-4 text-zinc-500 mt-0.5 shrink-0" />
-                            <div className="text-xs space-y-1">
-                              <span className="font-semibold text-zinc-300">Twelve Labs AI Engine Connected</span>
-                              <p className="text-zinc-500 leading-relaxed text-[11px]">
-                                Configured with your API key. Shared Reels will automatically generate full scene breakdowns and transcripts.
-                              </p>
-                            </div>
-                          </div>
-                        )}
+                        </div>
                       </div>
                     )}
                   </CardContent>
@@ -517,6 +793,266 @@ export default function App() {
                 </div>
               )}
             </div>
+          </div>
+        ) : activeTab === 'scripts' ? (
+          /* ========================================================== */
+          /* TWELVE LABS AI SCRIPTS & DESCRIPTIONS TAB                  */
+          /* ========================================================== */
+          <div className="space-y-6">
+            {/* Header Hero Banner */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
+              <div>
+                <div className="flex items-center gap-2 mb-2">
+                  <Badge variant="outline" className="border-purple-800 bg-purple-950/50 text-purple-300 text-[11px] font-mono uppercase tracking-wider gap-1.5 px-2.5 py-0.5">
+                    <Sparkles className="h-3 w-3 text-purple-400" />
+                    Twelve Labs Pegasus AI • {aiScripts.length} Scripts
+                  </Badge>
+                </div>
+                <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
+                  Reels & AI Scripts
+                </h1>
+                <p className="text-zinc-400 text-sm mt-1">
+                  Showing 6 Reels per page. Click <span className="text-purple-300 font-medium">View Script</span> on any Reel to open its Twelve Labs AI breakdown.
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => fetchDms(true)}
+                disabled={isRefreshingDms}
+                className="gap-2 border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 self-start sm:self-auto"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingDms ? 'animate-spin' : ''}`} />
+                <span>Refresh Scripts</span>
+              </Button>
+            </div>
+
+            {/* Search Bar */}
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+              <Input
+                type="text"
+                value={scriptSearchQuery}
+                onChange={(e) => {
+                  setScriptSearchQuery(e.target.value);
+                  setScriptPage(1);
+                }}
+                placeholder="Search Reels or AI scripts by hook, topic, or sender..."
+                className="pl-10 bg-zinc-900/60 border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500"
+              />
+            </div>
+
+            {/* 6 Reels Per Page Grid */}
+            {paginatedScripts.length > 0 ? (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {paginatedScripts.map((item) => (
+                    <Card
+                      key={item.id}
+                      className="border-zinc-800/80 bg-zinc-900/40 backdrop-blur shadow-lg hover:border-purple-700/60 transition flex flex-col overflow-hidden"
+                    >
+                      <CardContent className="p-4 flex flex-col gap-3 flex-1">
+                        {/* Reel Video Player */}
+                        <div className="rounded-xl overflow-hidden bg-black border border-zinc-800/80 aspect-[9/16] max-h-[360px] w-full flex items-center justify-center">
+                          <video
+                            controls
+                            preload="metadata"
+                            src={`${API_BASE_URL}/downloads/${item.reel.fileName}`}
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+
+                        {/* Sender & Metadata */}
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-zinc-100 truncate">
+                              @{item.sender || 'Unknown'}
+                            </p>
+                            <p className="text-[11px] text-zinc-500 flex items-center gap-1 mt-0.5">
+                              <Clock className="h-3 w-3 shrink-0" />
+                              <span>{item.time || (item.timestamp ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recently')}</span>
+                            </p>
+                          </div>
+                          {item.reel?.url && (
+                            <a
+                              href={item.reel.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-950 border border-zinc-800 shrink-0 transition"
+                            >
+                              <span>Instagram</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+
+                        {/* View Script & Copy Actions */}
+                        <div className="flex items-center gap-2 pt-1 mt-auto">
+                          <Button
+                            size="sm"
+                            onClick={() => setSelectedScriptReel(item)}
+                            className="flex-1 h-8 text-xs gap-1.5 bg-purple-600 hover:bg-purple-500 text-white shadow-sm"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>View Script</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleCopyScript(item.id, item.reel.aiAnalysis)}
+                            className="h-8 px-2.5 text-xs gap-1 border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 hover:text-white shrink-0"
+                            title="Copy Script"
+                          >
+                            {copiedScriptId === item.id ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Clipboard className="h-3.5 w-3.5 text-zinc-400" />
+                            )}
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+
+                {/* Pagination Bar */}
+                {totalScriptPages > 1 && (
+                  <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-800/80">
+                    <span className="text-xs text-zinc-400">
+                      Page <span className="text-zinc-100 font-semibold">{safeScriptPage}</span> of{' '}
+                      <span className="text-zinc-100 font-semibold">{totalScriptPages}</span> • {filteredScripts.length} Reels
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={safeScriptPage <= 1}
+                        onClick={() => setScriptPage((p) => Math.max(1, p - 1))}
+                        className="h-8 text-xs border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 disabled:opacity-40"
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={safeScriptPage >= totalScriptPages}
+                        onClick={() => setScriptPage((p) => Math.min(totalScriptPages, p + 1))}
+                        className="h-8 text-xs border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 disabled:opacity-40"
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-center py-16 bg-zinc-900/20 border border-zinc-800/80 rounded-xl space-y-3">
+                <div className="h-12 w-12 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto text-purple-400">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-200">No AI scripts generated yet</h3>
+                  <p className="text-xs text-zinc-500 max-w-sm mx-auto mt-1">
+                    {scriptSearchQuery
+                      ? 'No Reels or AI scripts match your search query.'
+                      : 'When a shared Reel finishes Twelve Labs Pegasus analysis, it will appear here.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Reel Preview Modal (opened when clicking any description) */}
+            {selectedScriptReel && (
+              <div
+                onClick={() => setSelectedScriptReel(null)}
+                className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="max-w-4xl w-full bg-zinc-950 border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl"
+                >
+                  <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-3 bg-zinc-900/50">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Film className="h-4 w-4 text-rose-400 shrink-0" />
+                      <span className="font-semibold text-sm text-zinc-100 truncate">
+                        Reel from @{selectedScriptReel.sender || 'Unknown'}
+                      </span>
+                      {selectedScriptReel.text && (
+                        <span className="text-xs text-zinc-400 truncate hidden sm:inline">
+                          • {selectedScriptReel.text}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {selectedScriptReel.reel?.url && (
+                        <a
+                          href={selectedScriptReel.reel.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 transition"
+                        >
+                          <span>Instagram</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      <button
+                        onClick={() => setSelectedScriptReel(null)}
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition"
+                        aria-label="Close Reel preview"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-5 flex flex-col md:flex-row gap-4 items-stretch max-h-[80vh] overflow-y-auto">
+                    <div className="w-full max-w-[280px] md:w-[270px] shrink-0 mx-auto md:mx-0">
+                      <div className="rounded-xl overflow-hidden bg-black border border-zinc-800/80 shadow-lg aspect-[9/16] md:h-[460px] flex items-center justify-center">
+                        <video
+                          controls
+                          autoPlay
+                          preload="metadata"
+                          src={`${API_BASE_URL}/downloads/${selectedScriptReel.reel.fileName}`}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex-1 min-w-0 flex flex-col rounded-xl bg-zinc-900/40 border border-purple-900/40 md:h-[460px] overflow-hidden">
+                      <div className="px-4 py-3 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <Sparkles className="h-4 w-4 text-purple-400" />
+                          <span className="font-semibold text-sm text-purple-300">
+                            AI Script & Breakdown
+                          </span>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleCopyScript(selectedScriptReel.id, selectedScriptReel.reel.aiAnalysis)}
+                          className="h-7 text-xs gap-1.5 border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white"
+                        >
+                          {copiedScriptId === selectedScriptReel.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" />
+                              <span className="text-emerald-400">Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Clipboard className="h-3 w-3 text-zinc-400" />
+                              <span>Copy Script</span>
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                      <div className="flex-1 overflow-y-auto p-4 space-y-2 selection:bg-purple-500/30">
+                        {renderFormattedAnalysis(selectedScriptReel.reel.aiAnalysis)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         ) : activeTab === 'comments' ? (
           /* ========================================================== */
@@ -652,11 +1188,10 @@ export default function App() {
                     <button
                       key={filter}
                       onClick={() => setSelectedFilter(filter)}
-                      className={`text-xs px-3 py-1.5 rounded-lg font-medium transition cursor-pointer shrink-0 ${
-                        selectedFilter === filter
-                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
-                          : 'bg-zinc-900/60 text-zinc-400 border border-zinc-800/80 hover:bg-zinc-800 hover:text-zinc-200'
-                      }`}
+                      className={`text-xs px-3 py-1.5 rounded-lg font-medium transition cursor-pointer shrink-0 ${selectedFilter === filter
+                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
+                        : 'bg-zinc-900/60 text-zinc-400 border border-zinc-800/80 hover:bg-zinc-800 hover:text-zinc-200'
+                        }`}
                     >
                       {filter}
                     </button>
@@ -679,9 +1214,8 @@ export default function App() {
                 return (
                   <Card
                     key={c.commentId || c.timestamp || index}
-                    className={`border transition duration-200 bg-zinc-900/30 hover:bg-zinc-900/60 ${
-                      isNew ? 'border-zinc-700/80 shadow-md shadow-zinc-950/50' : 'border-zinc-800/70'
-                    }`}
+                    className={`border transition duration-200 bg-zinc-900/30 hover:bg-zinc-900/60 ${isNew ? 'border-zinc-700/80 shadow-md shadow-zinc-950/50' : 'border-zinc-800/70'
+                      }`}
                   >
                     <div className="p-4 sm:p-5 space-y-3.5">
                       {/* Top Row: User Avatar & Actions */}

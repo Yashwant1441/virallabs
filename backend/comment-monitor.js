@@ -18,7 +18,8 @@ ig.state.constants = {
 };
 
 // Session storage folder (dedicated comments profile to prevent locks)
-const SESSION_DIR = path.join(__dirname, 'insta_session_comments');
+const IG_USER = (process.env.IG_USER || '').trim().replace(/^@+/, '').toLowerCase();
+const SESSION_DIR = path.join(__dirname, IG_USER ? `insta_session_comments_${IG_USER}` : 'insta_session_comments');
 
 // Clear stale lock files if left over from a previous unexpected crash
 const lockFiles = ['DevToolsActivePort', 'lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket'];
@@ -103,7 +104,8 @@ const REMOTE_API_URL = (process.env.REMOTE_API_URL || 'https://virallabs.onrende
 function pushCommentToRemote(payload) {
   const headers = { 'Content-Type': 'application/json' };
   if (process.env.SYNC_SECRET) headers['x-sync-secret'] = process.env.SYNC_SECRET;
-  fetch(`${REMOTE_API_URL}/api/comments/sync`, {
+  const qs = IG_USER ? `?username=${encodeURIComponent(IG_USER)}` : '';
+  fetch(`${REMOTE_API_URL}/api/comments/sync${qs}`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
