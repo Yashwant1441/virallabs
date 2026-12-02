@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import { IgApiClient, IgLoginTwoFactorRequiredError, IgCheckpointError } from 'instagram-private-api';
 import mongoose from 'mongoose';
 import ReelScript from './models/ReelScript.js';
+import CommentLog from './models/CommentLog.js';
 
 dotenv.config();
 
@@ -639,7 +640,10 @@ app.post('/api/auth/connect', async (req, res) => {
     let hasCloudData = false;
     if (isMongoConnected()) {
       try {
-        hasCloudData = Boolean(await ReelScript.exists({ igUser: safe }));
+        hasCloudData = Boolean(
+          (await ReelScript.exists({ igUser: safe })) ||
+          (await CommentLog.exists({ igUser: safe }))
+        );
       } catch { }
     }
     if (hasCloudData) {
@@ -821,26 +825,38 @@ app.post('/api/auth/logout', (req, res) => {
 // ==========================================================================
 // API ROUTE: Fetch Real-Time Logged Reel Comments for Frontend UI
 // ==========================================================================
-app.get('/api/comments', (req, res) => {
+app.get('/api/comments', async (req, res) => {
   ensureUserMonitors(req.query.username);
+  const username = sanitizeUsername(req.query.username) || 'default';
   const logFile = getUserLogFile('comments-log', req.query.username);
   try {
+    if (isMongoConnected()) {
+      const docs = await CommentLog.find({ igUser: username })
+        .sort({ timestamp: 1, createdAt: 1 })
+        .limit(500)
+        .lean();
+      if (docs.length > 0) {
+        return res.json({ success: true, comments: docs, source: 'mongodb' });
+      }
+    }
     if (fs.existsSync(logFile)) {
       const raw = fs.readFileSync(logFile, 'utf-8');
       const data = JSON.parse(raw || '[]');
-      return res.json({ success: true, comments: data });
+      return res.json({ success: true, comments: data, source: 'json' });
     }
-    return res.json({ success: true, comments: [] });
+    return res.json({ success: true, comments: [], source: isMongoConnected() ? 'mongodb' : 'json' });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message, comments: [] });
   }
 });
 
-app.post('/api/comments/sync', (req, res) => {
+app.post('/api/comments/sync', async (req, res) => {
   if (process.env.SYNC_SECRET && req.headers['x-sync-secret'] !== process.env.SYNC_SECRET) {
     return res.status(401).json({ success: false, error: 'Unauthorized' });
   }
-  const logFile = getUserLogFile('comments-log', req.query.username || req.headers['x-ig-user']);
+  const rawUser = req.query.username || req.headers['x-ig-user'];
+  const username = sanitizeUsername(rawUser) || 'default';
+  const logFile = getUserLogFile('comments-log', rawUser);
   try {
     const incoming = Array.isArray(req.body) ? req.body : [req.body];
     let logs = [];
@@ -855,9 +871,27 @@ app.post('/api/comments/sync', (req, res) => {
       });
       if (idx >= 0) logs[idx] = { ...logs[idx], ...item };
       else logs.push(item);
+
+      if (isMongoConnected()) {
+        const filter = item.commentId
+          ? { igUser: username, commentId: String(item.commentId) }
+          : { igUser: username, username: item.username || '', text: item.text || '', time: item.time || '' };
+        await CommentLog.findOneAndUpdate(
+          filter,
+          {
+            $set: {
+              ...item,
+              igUser: username,
+              commentId: item.commentId ? String(item.commentId) : undefined,
+              timestamp: item.timestamp || Date.now(),
+            },
+          },
+          { upsert: true, new: true }
+        );
+      }
     }
     fs.writeFileSync(logFile, JSON.stringify(logs.slice(-500), null, 2), 'utf-8');
-    return res.json({ success: true, count: logs.length });
+    return res.json({ success: true, count: logs.length, mongoSaved: isMongoConnected() });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
