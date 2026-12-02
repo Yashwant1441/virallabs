@@ -53,6 +53,7 @@ export default function App() {
   const [scriptSearchQuery, setScriptSearchQuery] = useState('');
   const [selectedScriptReel, setSelectedScriptReel] = useState(null);
   const [scriptPage, setScriptPage] = useState(1);
+  const [selectedScriptCategory, setSelectedScriptCategory] = useState('All');
 
   // Per-staff Instagram Login & Session state
   const [igUser, setIgUser] = useState(() => localStorage.getItem('reelflow_ig_user') || '');
@@ -119,6 +120,23 @@ export default function App() {
     navigator.clipboard.writeText(text);
     setCopiedScriptId(id);
     setTimeout(() => setCopiedScriptId(null), 2500);
+  };
+
+  const getReelTitle = (item) => {
+    const raw = item?.reel?.aiAnalysis || '';
+    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      const cleaned = line
+        .replace(/^#+\s*/, '')
+        .replace(/^\d+\.\s*/, '')
+        .replace(/\*\*/g, '')
+        .replace(/^[-*]\s*/, '')
+        .trim();
+      if (cleaned && cleaned !== '---' && cleaned.length > 3) {
+        return cleaned.length > 68 ? `${cleaned.slice(0, 68)}...` : cleaned;
+      }
+    }
+    return item?.text || `Shared Reel (${item?.reel?.shortcode || 'Video'})`;
   };
 
   const renderInlineBold = (line) => {
@@ -302,17 +320,27 @@ export default function App() {
     return (d.sender || '').toLowerCase().includes(q) || (d.text || '').toLowerCase().includes(q);
   });
 
-  // Twelve Labs AI Scripts & Descriptions
-  const aiScripts = dms.filter((d) => d.hasReel && d.reel?.aiAnalysis);
+  // Twelve Labs AI Scripts & Descriptions (with 5 dummy categories, 2 reels each)
+  const DUMMY_SCRIPT_CATEGORIES = ['Comedy', 'Sports', 'Tech', 'Education', 'Trending'];
+  const aiScripts = dms
+    .filter((d) => d.hasReel && d.reel?.aiAnalysis)
+    .map((d, idx) => ({
+      ...d,
+      dummyCategory: d.reel?.category || DUMMY_SCRIPT_CATEGORIES[Math.floor(idx / 2) % DUMMY_SCRIPT_CATEGORIES.length],
+    }));
   const filteredScripts = aiScripts.filter((d) => {
+    if (selectedScriptCategory !== 'All' && d.dummyCategory !== selectedScriptCategory) {
+      return false;
+    }
     const q = scriptSearchQuery.toLowerCase();
     return (
       (d.sender || '').toLowerCase().includes(q) ||
       (d.text || '').toLowerCase().includes(q) ||
+      (d.dummyCategory || '').toLowerCase().includes(q) ||
       (d.reel?.aiAnalysis || '').toLowerCase().includes(q)
     );
   });
-  const SCRIPTS_PER_PAGE = 6;
+  const SCRIPTS_PER_PAGE = 10;
   const totalScriptPages = Math.max(1, Math.ceil(filteredScripts.length / SCRIPTS_PER_PAGE));
   const safeScriptPage = Math.min(scriptPage, totalScriptPages);
   const paginatedScripts = filteredScripts.slice(
@@ -812,7 +840,7 @@ export default function App() {
                   Reels & AI Scripts
                 </h1>
                 <p className="text-zinc-400 text-sm mt-1">
-                  Showing 6 Reels per page. Click <span className="text-purple-300 font-medium">View Script</span> on any Reel to open its Twelve Labs AI breakdown.
+                  Compact table of all Reels with their sender and Twelve Labs AI breakdown. Click <span className="text-purple-300 font-medium">View Script</span> or any thumbnail to watch & read.
                 </p>
               </div>
               <Button
@@ -827,92 +855,160 @@ export default function App() {
               </Button>
             </div>
 
-            {/* Search Bar */}
-            <div className="relative">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
-              <Input
-                type="text"
-                value={scriptSearchQuery}
-                onChange={(e) => {
-                  setScriptSearchQuery(e.target.value);
-                  setScriptPage(1);
-                }}
-                placeholder="Search Reels or AI scripts by hook, topic, or sender..."
-                className="pl-10 bg-zinc-900/60 border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500"
-              />
+            {/* Search Bar + Category Filter Dropdown */}
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                <Input
+                  type="text"
+                  value={scriptSearchQuery}
+                  onChange={(e) => {
+                    setScriptSearchQuery(e.target.value);
+                    setScriptPage(1);
+                  }}
+                  placeholder="Search Reels or AI scripts by hook, topic, or sender..."
+                  className="pl-10 bg-zinc-900/60 border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500"
+                />
+              </div>
+
+              <div className="relative sm:w-56 shrink-0">
+                <SlidersHorizontal className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-purple-400 pointer-events-none" />
+                <select
+                  value={selectedScriptCategory}
+                  onChange={(e) => {
+                    setSelectedScriptCategory(e.target.value);
+                    setScriptPage(1);
+                  }}
+                  className="w-full h-10 pl-9 pr-8 rounded-md bg-zinc-900/80 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-purple-500/50 focus:border-purple-500 cursor-pointer"
+                >
+                  {['All', ...DUMMY_SCRIPT_CATEGORIES].map((cat) => {
+                    const count = cat === 'All'
+                      ? aiScripts.length
+                      : aiScripts.filter((s) => s.dummyCategory === cat).length;
+                    return (
+                      <option key={cat} value={cat} className="bg-zinc-950 text-zinc-100">
+                        {cat === 'All' ? `All Categories (${count})` : `${cat} (${count})`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
             </div>
 
-            {/* 6 Reels Per Page Grid */}
+            {/* Reels & AI Scripts Table */}
             {paginatedScripts.length > 0 ? (
-              <div className="space-y-6">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                  {paginatedScripts.map((item) => (
-                    <Card
-                      key={item.id}
-                      className="border-zinc-800/80 bg-zinc-900/40 backdrop-blur shadow-lg hover:border-purple-700/60 transition flex flex-col overflow-hidden"
-                    >
-                      <CardContent className="p-4 flex flex-col gap-3 flex-1">
-                        {/* Reel Video Player */}
-                        <div className="rounded-xl overflow-hidden bg-black border border-zinc-800/80 aspect-[9/16] max-h-[360px] w-full flex items-center justify-center">
-                          <video
-                            controls
-                            preload="metadata"
-                            src={`${API_BASE_URL}/downloads/${item.reel.fileName}`}
-                            className="w-full h-full object-contain"
-                          />
-                        </div>
-
-                        {/* Sender & Metadata */}
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <div className="min-w-0">
-                            <p className="font-semibold text-zinc-100 truncate">
-                              @{item.sender || 'Unknown'}
-                            </p>
-                            <p className="text-[11px] text-zinc-500 flex items-center gap-1 mt-0.5">
-                              <Clock className="h-3 w-3 shrink-0" />
-                              <span>{item.time || (item.timestamp ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recently')}</span>
-                            </p>
-                          </div>
-                          {item.reel?.url && (
-                            <a
-                              href={item.reel.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[11px] text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-950 border border-zinc-800 shrink-0 transition"
+              <div className="space-y-4">
+                <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur overflow-hidden shadow-lg">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-zinc-800/80 bg-zinc-950/60 text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                          <th className="py-3 px-4 w-12">#</th>
+                          <th className="py-3 px-4 w-24">Reel</th>
+                          <th className="py-3 px-4">Reel Name & Sent By</th>
+                          <th className="py-3 px-4 whitespace-nowrap">Category</th>
+                          <th className="py-3 px-4 whitespace-nowrap hidden sm:table-cell">Time</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/60">
+                        {paginatedScripts.map((item, idx) => {
+                          const rowNumber = (safeScriptPage - 1) * SCRIPTS_PER_PAGE + idx + 1;
+                          return (
+                            <tr
+                              key={item.id}
+                              className="hover:bg-zinc-900/70 transition group"
                             >
-                              <span>Instagram</span>
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          )}
-                        </div>
-
-                        {/* View Script & Copy Actions */}
-                        <div className="flex items-center gap-2 pt-1 mt-auto">
-                          <Button
-                            size="sm"
-                            onClick={() => setSelectedScriptReel(item)}
-                            className="flex-1 h-8 text-xs gap-1.5 bg-purple-600 hover:bg-purple-500 text-white shadow-sm"
-                          >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            <span>View Script</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => handleCopyScript(item.id, item.reel.aiAnalysis)}
-                            className="h-8 px-2.5 text-xs gap-1 border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 hover:text-white shrink-0"
-                            title="Copy Script"
-                          >
-                            {copiedScriptId === item.id ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-400" />
-                            ) : (
-                              <Clipboard className="h-3.5 w-3.5 text-zinc-400" />
-                            )}
-                          </Button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  ))}
+                              <td className="py-3 px-4 text-xs font-mono text-zinc-500">
+                                {rowNumber}
+                              </td>
+                              <td className="py-3 px-4">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedScriptReel(item)}
+                                  className="relative w-16 h-16 rounded-lg overflow-hidden bg-black border border-zinc-800 hover:border-purple-500/70 shadow-sm block shrink-0 transition"
+                                  title="Watch Reel & View Script"
+                                >
+                                  <video
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                    src={`${API_BASE_URL}/downloads/${item.reel.fileName}`}
+                                    className="w-full h-full object-cover"
+                                  />
+                                  <span className="absolute inset-0 bg-black/25 group-hover:bg-black/10 flex items-center justify-center transition">
+                                    <Film className="h-4 w-4 text-white/90 drop-shadow" />
+                                  </span>
+                                </button>
+                              </td>
+                              <td className="py-3 px-4 min-w-[200px]">
+                                <p className="text-sm font-semibold text-zinc-100 leading-snug">
+                                  {getReelTitle(item)}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 mt-1">
+                                  <Badge variant="secondary" className="text-[11px] bg-indigo-950/60 text-indigo-300 border border-indigo-800/60 font-medium">
+                                    Sent by @{item.sender || 'Unknown'}
+                                  </Badge>
+                                  {item.reel?.shortcode && (
+                                    <span className="text-[11px] font-mono text-zinc-500">
+                                      {item.reel.shortcode}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <Badge variant="outline" className="text-[11px] border-purple-800/60 bg-purple-950/40 text-purple-300">
+                                  {item.dummyCategory}
+                                </Badge>
+                              </td>
+                              <td className="py-3 px-4 text-xs text-zinc-400 whitespace-nowrap hidden sm:table-cell">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Clock className="h-3 w-3 text-zinc-500" />
+                                  {item.time || (item.timestamp ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recently')}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <Button
+                                    size="sm"
+                                    onClick={() => setSelectedScriptReel(item)}
+                                    className="h-8 text-xs gap-1.5 bg-purple-600 hover:bg-purple-500 text-white shadow-sm"
+                                  >
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    <span>View Script</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleCopyScript(item.id, item.reel.aiAnalysis)}
+                                    className="h-8 px-2.5 text-xs border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 hover:text-white"
+                                    title="Copy Script"
+                                  >
+                                    {copiedScriptId === item.id ? (
+                                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                    ) : (
+                                      <Clipboard className="h-3.5 w-3.5 text-zinc-400" />
+                                    )}
+                                  </Button>
+                                  {item.reel?.url && (
+                                    <a
+                                      href={item.reel.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="h-8 px-2.5 text-xs text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 rounded-md bg-zinc-950 border border-zinc-800 hover:bg-zinc-800 transition"
+                                      title="Open on Instagram"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
 
                 {/* Pagination Bar */}
