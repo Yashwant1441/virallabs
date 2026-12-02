@@ -7,7 +7,7 @@ const commentLogSchema = new mongoose.Schema(
     username: { type: String, default: '' },
     text: { type: String, default: '' },
     time: String,
-    timestamp: { type: Number, default: () => Date.now(), index: true },
+    timestamp: { type: mongoose.Schema.Types.Mixed, default: () => Date.now(), index: true },
     reply: { type: mongoose.Schema.Types.Mixed },
   },
   { timestamps: true, strict: false }
