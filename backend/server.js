@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import dns from 'dns';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { IgApiClient, IgLoginTwoFactorRequiredError, IgCheckpointError } from 'instagram-private-api';
@@ -25,6 +26,17 @@ async function connectMongo() {
     await mongoose.connect(uri);
     console.log('✅ Connected to MongoDB for Reel & Twelve Labs Script storage.');
   } catch (err) {
+    if ((err.message || '').includes('querySrv')) {
+      try {
+        dns.setServers(['8.8.8.8', '1.1.1.1']);
+        await mongoose.connect(uri);
+        console.log('✅ Connected to MongoDB (via 8.8.8.8 DNS) for Reel & Twelve Labs Script storage.');
+        return;
+      } catch (retryErr) {
+        console.error('❌ MongoDB connection failed (falling back to JSON logs):', retryErr.message);
+        return;
+      }
+    }
     console.error('❌ MongoDB connection failed (falling back to JSON logs):', err.message);
   }
 }
