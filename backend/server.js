@@ -615,7 +615,7 @@ app.get('/api/auth/status', (req, res) => {
   return res.json({ success: true, connected: exists, username: safe, savedAt, monitorsRunning: activeMonitors.has(safe) });
 });
 
-app.post('/api/auth/connect', (req, res) => {
+app.post('/api/auth/connect', async (req, res) => {
   const safe = sanitizeUsername(req.body?.username);
   if (!safe) {
     return res.status(400).json({ success: false, error: 'Instagram username is required.' });
@@ -624,6 +624,22 @@ app.post('/api/auth/connect', (req, res) => {
   const dmsDir = path.join(__dirname, `insta_session_dms_${safe}`);
   const hasSession = Boolean((file && fs.existsSync(file)) || fs.existsSync(dmsDir));
   if (!hasSession) {
+    let hasCloudData = false;
+    if (isMongoConnected()) {
+      try {
+        hasCloudData = Boolean(await ReelScript.exists({ igUser: safe }));
+      } catch { }
+    }
+    if (hasCloudData) {
+      return res.json({
+        success: true,
+        username: safe,
+        monitorsRunning: false,
+        monitorsStarted: false,
+        cloudOnly: true,
+        message: `Connected to @${safe} cloud data from MongoDB.`,
+      });
+    }
     return res.status(404).json({
       success: false,
       needsAdminSetup: true,
