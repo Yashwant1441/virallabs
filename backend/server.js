@@ -17,6 +17,29 @@ dotenv.config();
 
 const isMongoConnected = () => mongoose.connection.readyState === 1;
 
+function getVideoBucket() {
+  if (!isMongoConnected() || !mongoose.connection.db) return null;
+  return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'reelVideos' });
+}
+
+async function ensureVideoInGridFS(fileName) {
+  const bucket = getVideoBucket();
+  const safeName = path.basename(String(fileName || ''));
+  if (!bucket || !safeName) return false;
+  const localPath = path.join(DOWNLOADS_DIR, safeName);
+  if (!fs.existsSync(localPath)) return false;
+  const existing = await bucket.find({ filename: safeName }).limit(1).toArray();
+  if (existing.length > 0) return true;
+  await new Promise((resolve, reject) => {
+    const uploadStream = bucket.openUploadStream(safeName, { contentType: 'video/mp4' });
+    fs.createReadStream(localPath)
+      .pipe(uploadStream)
+      .on('finish', resolve)
+      .on('error', reject);
+  });
+  return true;
+}
+
 async function connectMongo() {
   const uri = (process.env.MONGODB_URI || '').trim();
   if (!uri) {
@@ -995,6 +1018,9 @@ app.post('/api/dms/sync', async (req, res) => {
           { $set: updateDoc },
           { upsert: true, new: true }
         );
+        if (entry.reel?.fileName) {
+          ensureVideoInGridFS(entry.reel.fileName).catch(() => {});
+        }
       }
     }
     fs.writeFileSync(dmsFile, JSON.stringify(list.slice(-500), null, 2), 'utf-8');
@@ -1022,8 +1048,47 @@ app.post('/api/extension/reel-detected', async (req, res) => {
   }
 });
 
-// Serve downloaded video files statically to web player
+// Serve downloaded video files statically to web player (with MongoDB GridFS fallback for Live)
 app.use('/downloads', express.static(DOWNLOADS_DIR));
+
+app.get('/downloads/:fileName', async (req, res) => {
+  try {
+    const bucket = getVideoBucket();
+    const safeName = path.basename(String(req.params.fileName || ''));
+    if (!bucket || !safeName) return res.status(404).end();
+    const files = await bucket.find({ filename: safeName }).limit(1).toArray();
+    if (!files.length) return res.status(404).end();
+
+    const file = files[0];
+    const total = file.length;
+    const range = req.headers.range;
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? Math.min(parseInt(parts[1], 10), total - 1) : total - 1;
+      if (Number.isNaN(start) || start >= total || start > end) {
+        return res.status(416).set('Content-Range', `bytes */${total}`).end();
+      }
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+        'Content-Type': 'video/mp4',
+      });
+      bucket.openDownloadStream(file._id, { start, end: end + 1 }).pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Content-Length': total,
+        'Accept-Ranges': 'bytes',
+        'Content-Type': 'video/mp4',
+      });
+      bucket.openDownloadStream(file._id).pipe(res);
+    }
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // Health check endpoint
 app.get('/health', (req, res) => {
